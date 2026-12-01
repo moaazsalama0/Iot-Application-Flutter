@@ -1,0 +1,5 @@
+node_modules/
+.env
+# The service account key is a password for the whole Firebase project: never commit it.
+service-account*.json
+*-firebase-adminsdk-*.json

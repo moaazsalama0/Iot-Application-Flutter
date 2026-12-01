@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'firebase_options.dart';
 import 'screens/auth_gate.dart';
+import 'services/notification_service.dart';
 
 Future<void> main() async {
   // Flutter must be ready before Firebase can start.
@@ -14,6 +15,9 @@ Future<void> main() async {
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
+
+  // Push notifications for alerts while a user is signed in (bonus feature).
+  NotificationService().start();
 
   runApp(const IoSphereApp());
 }

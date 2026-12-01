@@ -1,0 +1,19 @@
+{
+  "name": "iosphere-notifier",
+  "version": "1.0.0",
+  "description": "Sends a push notification (FCM) to signed-in phones for every new alert in Firebase",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "start:emulator": "node src/index.js --emulator"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "firebase-admin": "^14.5.1"
+  }
+}
