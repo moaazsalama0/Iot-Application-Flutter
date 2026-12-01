@@ -1,0 +1,19 @@
+{
+  "name": "iosphere-simulator",
+  "version": "1.0.0",
+  "description": "Fake ESP32 that drives the IoSphere modules in Firebase (see docs/data_contract.md)",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "start:emulator": "node src/index.js --emulator"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "firebase": "^13.4.0"
+  }
+}

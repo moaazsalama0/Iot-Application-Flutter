@@ -7,12 +7,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/device_alert.dart';
 import '../models/device_module.dart';
+import '../models/history_reading.dart';
 import '../models/module_keys.dart';
 import '../services/alert_service.dart';
 import '../services/auth_service.dart';
 import '../services/device_service.dart';
+import '../services/history_service.dart';
 import '../services/presence_service.dart';
 import '../services/service_exception.dart';
+import '../widgets/history_chart.dart';
 
 class DashboardScreen extends StatefulWidget {
   final AuthService authService;
@@ -27,12 +30,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
   final _deviceService = DeviceService();
   final _presenceService = PresenceService();
   final _alertService = AlertService();
+  final _historyService = HistoryService();
 
   // Created once, so rebuilding the screen does not restart the Firebase listeners.
   late final Stream<List<DeviceModule>> _modulesStream = _deviceService.watchAllModules();
   late final Stream<Map<String, bool>> _onlineStream = _presenceService.watchOnlineModules();
   late final Stream<bool> _connectionStream = _presenceService.watchConnection();
   late final Stream<List<DeviceAlert>> _activeAlertsStream = _alertService.watchActiveAlerts();
+  late final Stream<List<HistoryReading>> _freeSlotsHistoryStream =
+      _historyService.watchRecentReadings(ModuleIds.parking, ParkingKeys.freeSlots);
 
   /// Runs a service write and shows its error message, if any, in a snackbar.
   Future<void> _runAndReportErrors(Future<void> Function() serviceWrite) async {
@@ -210,8 +216,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
             Text('Actuators: ${deviceModule.actuators}'),
             Text('Settings: ${deviceModule.settings}'),
             if (deviceModule.moduleId == ModuleIds.parking) _buildGateButtons(),
+            if (deviceModule.moduleId == ModuleIds.parking) _buildFreeSlotsHistory(),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildFreeSlotsHistory() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Free slots history', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          StreamBuilder<List<HistoryReading>>(
+            stream: _freeSlotsHistoryStream,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return Text('Could not load history: ${snapshot.error}');
+              }
+              if (!snapshot.hasData) {
+                return const SizedBox(height: 160, child: Center(child: CircularProgressIndicator()));
+              }
+              return HistoryChart(
+                readings: snapshot.data!,
+                minY: 0,
+                maxY: ParkingKeys.slotCount.toDouble(),
+              );
+            },
+          ),
+        ],
       ),
     );
   }

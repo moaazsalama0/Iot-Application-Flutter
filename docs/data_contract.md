@@ -123,11 +123,22 @@ Created by the ESP32 with `push()`, so Firebase generates the ID. Never overwrit
 Don't flood this node: send **one** alert when a condition starts, not one per loop.
 
 ### `history/{moduleId}/{sensorName}/{pushId}` (bonus)
-`{ "value": 24.5, "timestamp": <server timestamp> }`, pushed every **60 s** for the sensors you want charts of.
+`{ "value": 2, "timestamp": <server timestamp> }`, created with `push()`. `value` is a number or a boolean.
+
+| Recorded sensor | Path | Interval | Shown in the app as |
+|---|---|---|---|
+| Parking free slots | `history/parking_module/freeSlots` | every **60 s** | step chart of the last 50 readings |
+
+- After each push, the ESP32 deletes the oldest readings so that at most **200** remain.
+- To chart another sensor, add a row here first, then push it the same way.
 
 ---
 
 ## 4. For ESP32 developers
+
+> **There is one ESP32, and it runs all 3 modules.** It still writes each module under its own `devices/{moduleId}/`, and its heartbeat updates `status/lastSeen` of **all three** modules. One multi-path `update()` at the root does this.
+>
+> [`tools/simulator`](../tools/simulator) is a working reference: it behaves exactly the way the ESP32 should.
 
 1. **Sign in** with the shared device account `devices@iosphere.app`.
    - Get the password from the backend team.
