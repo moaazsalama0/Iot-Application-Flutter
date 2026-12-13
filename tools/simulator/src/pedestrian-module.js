@@ -1,38 +1,43 @@
-// Pedestrian Crossing (contract section 6.1): a cross button and a pedestrian
-// sensor start the crossing sequence: cars YELLOW -> RED, people WALK, then back.
+// Pedestrian Crossing (contract section 6.1), same phases as the real board:
+// cars GREEN (at least 10 s) -> car green BLINKING 3 s -> all RED 1 s ->
+// WALK crossingTime (longer while someone is seen, max 15 s) ->
+// walk BLINKING 3 s -> all RED 1.5 s -> cars GREEN.
 
 import { SimulatedModule, randomDelayMillis } from './simulated-module.js';
 
-// Fixed on the ESP32 (not a setting), as agreed in the contract.
-const YELLOW_DURATION_MILLIS = 3000;
+// Fixed on the ESP32 (same values as smart_road_firebase.ino).
+const CAR_MIN_GREEN_MILLIS = 10000;
+const CAR_BLINK_MILLIS = 3000;
+const ALL_RED_MILLIS = 1000;
+const WALK_MAX_MILLIS = 15000;
+const PED_BLINK_MILLIS = 3000;
+const CLEAR_RED_MILLIS = 1500;
 
-// Short pause with cars still RED after WALK ends, so nobody is left on the road.
-const CLEARING_DURATION_MILLIS = 1000;
-
-// How long a pressed button / a detected pedestrian stays "true".
-const BUTTON_PRESS_MILLIS = 1500;
-const PEDESTRIAN_WAITS_MILLIS = 5000;
+// How long a simulated pedestrian stands in front of the IR sensor.
+const PEDESTRIAN_SEEN_MILLIS = 6000;
 
 // The phases of the crossing.
-const CARS_GREEN = 'CARS_GREEN';
-const CARS_YELLOW = 'CARS_YELLOW';
-const PEOPLE_WALKING = 'PEOPLE_WALKING';
-const CLEARING = 'CLEARING';
+const CARS_GO = 'CARS_GO';
+const CARS_WARN = 'CARS_WARN';
+const ALL_RED_BEFORE = 'ALL_RED_BEFORE';
+const WALK = 'WALK';
+const WALK_WARN = 'WALK_WARN';
+const ALL_RED_AFTER = 'ALL_RED_AFTER';
 
 export class PedestrianModule extends SimulatedModule {
   constructor(database) {
     super(
       database,
       'pedestrian_module',
-      { name: 'Pedestrian Crossing', owner: 'Simulator', type: 'pedestrian', firmware: 'sim-1.0' },
-      { autoMode: true, crossingTime: 10 },
+      { name: 'Pedestrian Crossing', owner: 'Simulator', type: 'pedestrian', firmware: 'sim-2.0' },
+      { crossingTime: 7 },
     );
 
-    this.phase = CARS_GREEN;
-    this.phaseEndsAt = null;
+    this.phase = CARS_GO;
+    this.phaseStartedAt = Date.now();
+    this.requestPending = false;
 
-    this.buttonPressedUntil = 0;
-    this.pedestrianWaitingUntil = 0;
+    this.pedestrianSeenUntil = 0;
     this.nextPedestrianAt = Date.now() + randomDelayMillis(10, 20);
   }
 
@@ -41,69 +46,66 @@ export class PedestrianModule extends SimulatedModule {
   // ---------------------------------------------------------------------------
 
   pressCrossButton() {
-    this.buttonPressedUntil = Date.now() + BUTTON_PRESS_MILLIS;
     this.log('the cross button was pressed');
+    this.addRequest('button');
   }
 
   pedestrianArrives() {
-    this.pedestrianWaitingUntil = Date.now() + PEDESTRIAN_WAITS_MILLIS;
-    this.log('a pedestrian is waiting at the crossing');
+    this.pedestrianSeenUntil = Date.now() + PEDESTRIAN_SEEN_MILLIS;
+    this.log('a pedestrian is seen by the crossing IR');
   }
 
-  // ---------------------------------------------------------------------------
-  // Crossing sequence
-  // ---------------------------------------------------------------------------
-
-  changePhase(newPhase, nowMillis, durationMillis) {
-    this.phase = newPhase;
-    this.phaseEndsAt = durationMillis === null ? null : nowMillis + durationMillis;
-    this.log(`phase: ${newPhase}`);
-  }
-
-  startCrossing(nowMillis) {
-    if (this.phase !== CARS_GREEN) {
+  addRequest(source) {
+    const carsStillGo = this.phase === CARS_GO || this.phase === CARS_WARN;
+    if (!carsStillGo || this.requestPending) {
       return;
     }
-    this.changePhase(CARS_YELLOW, nowMillis, YELLOW_DURATION_MILLIS);
-  }
-
-  stopWalking(nowMillis) {
-    if (this.phase !== PEOPLE_WALKING) {
-      return;
-    }
-    this.changePhase(CLEARING, nowMillis, CLEARING_DURATION_MILLIS);
+    this.requestPending = true;
+    this.log(`crossing request from ${source}`);
   }
 
   handleCommand(commandName, commandValue) {
     if (commandName !== 'walkSignal') {
-      this.log(`ignored command ${commandName} (only "walkSignal" can be commanded)`);
+      this.log(`ignored command ${commandName} (only "walkSignal" = WALK can be sent)`);
       return;
     }
     if (commandValue === 'WALK') {
-      this.startCrossing(Date.now());
-    } else if (commandValue === 'STOP') {
-      this.stopWalking(Date.now());
+      this.addRequest('app');
+      // Like the board: the request is taken, so the command goes back to STOP.
+      this.resetCommand('walkSignal', 'STOP');
     }
   }
 
-  advancePhase(nowMillis) {
-    const phaseIsOver = this.phaseEndsAt !== null && nowMillis >= this.phaseEndsAt;
-    if (!phaseIsOver) {
-      return;
-    }
+  // ---------------------------------------------------------------------------
+  // Phases
+  // ---------------------------------------------------------------------------
 
-    if (this.phase === CARS_YELLOW) {
-      // In auto mode WALK ends after crossingTime; in manual mode it waits for a STOP command.
-      const walkDuration = this.autoMode ? this.settings.crossingTime * 1000 : null;
-      this.changePhase(PEOPLE_WALKING, nowMillis, walkDuration);
-      // The waiting people are now crossing, so the request is served.
-      this.buttonPressedUntil = 0;
-      this.pedestrianWaitingUntil = 0;
-    } else if (this.phase === PEOPLE_WALKING) {
-      this.changePhase(CLEARING, nowMillis, CLEARING_DURATION_MILLIS);
-    } else if (this.phase === CLEARING) {
-      this.changePhase(CARS_GREEN, nowMillis, null);
-      this.resetCommand('walkSignal', 'STOP');
+  enterPhase(newPhase, nowMillis) {
+    this.phase = newPhase;
+    this.phaseStartedAt = nowMillis;
+    this.log(`phase: ${newPhase}`);
+  }
+
+  advancePhase(nowMillis, pedestrianSeen) {
+    const timeInPhase = nowMillis - this.phaseStartedAt;
+    const walkMillis = this.settings.crossingTime * 1000;
+
+    if (this.phase === CARS_GO && this.requestPending && timeInPhase >= CAR_MIN_GREEN_MILLIS) {
+      this.enterPhase(CARS_WARN, nowMillis);
+    } else if (this.phase === CARS_WARN && timeInPhase >= CAR_BLINK_MILLIS) {
+      this.enterPhase(ALL_RED_BEFORE, nowMillis);
+    } else if (this.phase === ALL_RED_BEFORE && timeInPhase >= ALL_RED_MILLIS) {
+      this.requestPending = false;
+      this.enterPhase(WALK, nowMillis);
+    } else if (this.phase === WALK) {
+      const walkIsOver = timeInPhase >= WALK_MAX_MILLIS || (timeInPhase >= walkMillis && !pedestrianSeen);
+      if (walkIsOver) {
+        this.enterPhase(WALK_WARN, nowMillis);
+      }
+    } else if (this.phase === WALK_WARN && timeInPhase >= PED_BLINK_MILLIS) {
+      this.enterPhase(ALL_RED_AFTER, nowMillis);
+    } else if (this.phase === ALL_RED_AFTER && timeInPhase >= CLEAR_RED_MILLIS) {
+      this.enterPhase(CARS_GO, nowMillis);
     }
   }
 
@@ -117,23 +119,27 @@ export class PedestrianModule extends SimulatedModule {
       this.nextPedestrianAt = nowMillis + randomDelayMillis(40, 80);
     }
 
-    const crossRequest = nowMillis < this.buttonPressedUntil;
-    const pedestrianDetected = nowMillis < this.pedestrianWaitingUntil;
-
-    if (this.autoMode && (crossRequest || pedestrianDetected)) {
-      this.startCrossing(nowMillis);
+    const pedestrianSeen = nowMillis < this.pedestrianSeenUntil;
+    if (pedestrianSeen) {
+      this.addRequest('IR sensor');
     }
-    this.advancePhase(nowMillis);
+    this.advancePhase(nowMillis, pedestrianSeen);
 
     let carLight = 'RED';
-    if (this.phase === CARS_GREEN) {
+    if (this.phase === CARS_GO) {
       carLight = 'GREEN';
-    } else if (this.phase === CARS_YELLOW) {
-      carLight = 'YELLOW';
+    } else if (this.phase === CARS_WARN) {
+      carLight = 'BLINKING';
     }
-    const walkSignal = this.phase === PEOPLE_WALKING ? 'WALK' : 'STOP';
 
-    this.writeSensors({ crossRequest, pedestrianDetected });
-    this.writeActuators({ walkSignal, carLight });
+    let walkSignal = 'STOP';
+    if (this.phase === WALK) {
+      walkSignal = 'WALK';
+    } else if (this.phase === WALK_WARN) {
+      walkSignal = 'BLINKING';
+    }
+
+    this.writeSensors({ crossRequest: this.requestPending, pedestrianDetected: pedestrianSeen });
+    this.writeActuators({ carLight, walkSignal });
   }
 }

@@ -1,15 +1,18 @@
-// HistoryChart: draws a list of HistoryReading as a step line chart.
+// HistoryChart: draws a HistoryWindow (the last few minutes) as a step line chart.
 // It only draws; getting the readings is HistoryService's job.
-// Example (inside a StreamBuilder on HistoryService.watchRecentReadings):
-//   HistoryChart(readings: readings, minY: 0, maxY: 3)
+// Example (inside a StreamBuilder on HistoryService.watchLatestWindow):
+//   HistoryChart(historyWindow: historyWindow, minY: 0, maxY: 3)
 
 import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../models/history_reading.dart';
+import '../models/history_window.dart';
 
 class HistoryChart extends StatelessWidget {
-  final List<HistoryReading> readings;
+  /// Minutes between two labels on the time axis.
+  static const double timeLabelInterval = 2;
+
+  final HistoryWindow historyWindow;
   final double minY;
   final double maxY;
 
@@ -18,7 +21,7 @@ class HistoryChart extends StatelessWidget {
 
   const HistoryChart({
     super.key,
-    required this.readings,
+    required this.historyWindow,
     required this.minY,
     required this.maxY,
     this.stepped = true,
@@ -26,27 +29,31 @@ class HistoryChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (readings.isEmpty) {
-      return const SizedBox(
+    final startMillis = historyWindow.startMillis;
+    final windowMinutes = (historyWindow.endMillis - startMillis) / 60000;
+
+    if (historyWindow.readings.isEmpty) {
+      return SizedBox(
         height: 160,
-        child: Center(child: Text('No history yet. Readings are saved every minute.')),
+        child: Center(child: Text('No readings in the last ${windowMinutes.round()} minutes.')),
       );
     }
 
     final lineColor = Theme.of(context).colorScheme.primary;
-    final firstTimestampMillis = readings.first.timestampMillis;
 
-    // x = minutes since the first reading, y = the reading's value.
+    // x = minutes since the start of the window, y = the reading's value.
     final chartPoints = <FlSpot>[];
-    for (final reading in readings) {
-      final minutesSinceFirst = (reading.timestampMillis - firstTimestampMillis) / 60000;
-      chartPoints.add(FlSpot(minutesSinceFirst, reading.value));
+    for (final reading in historyWindow.readings) {
+      final minutesSinceStart = (reading.timestampMillis - startMillis) / 60000;
+      chartPoints.add(FlSpot(minutesSinceStart, reading.value));
     }
 
     return SizedBox(
       height: 160,
       child: LineChart(
         LineChartData(
+          minX: 0,
+          maxX: windowMinutes,
           minY: minY,
           maxY: maxY,
           lineBarsData: [
@@ -70,11 +77,12 @@ class HistoryChart extends StatelessWidget {
             bottomTitles: AxisTitles(
               sideTitles: SideTitles(
                 showTitles: true,
+                interval: timeLabelInterval,
                 reservedSize: 24,
                 // Skip the label at the very right edge; it would overlap the one before it.
                 maxIncluded: false,
-                getTitlesWidget: (minutesSinceFirst, titleMeta) {
-                  final labelMillis = firstTimestampMillis + (minutesSinceFirst * 60000).round();
+                getTitlesWidget: (minutesSinceStart, titleMeta) {
+                  final labelMillis = startMillis + (minutesSinceStart * 60000).round();
                   return SideTitleWidget(
                     meta: titleMeta,
                     child: Text(_formatClockTime(labelMillis), style: const TextStyle(fontSize: 10)),

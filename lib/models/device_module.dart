@@ -56,6 +56,15 @@ class DeviceModule {
     return null;
   }
 
+  /// Reads a numeric setting, or [fallback] when it was never saved.
+  double settingNumber(String settingName, {required double fallback}) {
+    final value = settings[settingName];
+    if (value is num) {
+      return value.toDouble();
+    }
+    return fallback;
+  }
+
   /// Reads a true/false sensor, e.g. sensorFlag('motion'). False if missing.
   bool sensorFlag(String sensorName) {
     return readBool(sensors[sensorName]);

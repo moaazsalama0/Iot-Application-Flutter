@@ -1,5 +1,7 @@
-// Smart Parking (contract section 6.3): 3 slots with ultrasonic sensors and LEDs,
-// an ultrasonic sensor at the gate, a servo gate and an LCD at the entrance.
+// Smart Parking (contract section 6.3), same behaviour as the real board:
+// 3 ultrasonic spaces with red/green LED pairs, a gate IR, a servo barrier
+// that opens for a car when a space is free and closes gateCloseDelay s
+// after the gate is clear, and an LCD ("PARKING FULL" / "Free spaces: N/3").
 
 import { SimulatedModule, randomDelayMillis } from './simulated-module.js';
 
@@ -9,10 +11,10 @@ const SLOT_COUNT = 3;
 const EMPTY_DISTANCE_CM = 30;
 const CAR_DISTANCE_CM = 4;
 
-// A waiting car gives up after this long if the gate never opens.
+// A waiting car gives up after this long if the barrier never opens.
 const CAR_GIVES_UP_AFTER_MILLIS = 20000;
 
-// Time a car needs to drive from the open gate into a slot.
+// Time a car needs to drive from the open barrier into a space.
 const CAR_DRIVE_IN_MILLIS = 2000;
 
 export class ParkingModule extends SimulatedModule {
@@ -20,8 +22,8 @@ export class ParkingModule extends SimulatedModule {
     super(
       database,
       'parking_module',
-      { name: 'Smart Parking', owner: 'Simulator', type: 'parking', firmware: 'sim-1.0' },
-      { autoMode: true, occupiedDistance: 8, gateOpenTime: 5 },
+      { name: 'Smart Parking', owner: 'Simulator', type: 'parking', firmware: 'sim-2.0' },
+      { occupiedDistance: 8, gateCloseDelay: 3 },
     );
 
     // The "real world" the sensors look at.
@@ -30,9 +32,9 @@ export class ParkingModule extends SimulatedModule {
     this.carWaitingSince = 0;
     this.carDrivesInAt = null;
 
-    // The gate (actuator).
+    // The barrier (actuator) and when a car was last seen at the gate.
     this.gateIsOpen = false;
-    this.gateClosesAt = null;
+    this.lastCarAtGateAt = 0;
 
     this.nextRandomEventAt = Date.now() + randomDelayMillis(8, 15);
   }
@@ -64,7 +66,7 @@ export class ParkingModule extends SimulatedModule {
     }
     const leavingSlotIndex = parkedSlotIndexes[Math.floor(Math.random() * parkedSlotIndexes.length)];
     this.carParkedInSlot[leavingSlotIndex] = false;
-    this.log(`the car in slot ${leavingSlotIndex + 1} left`);
+    this.log(`the car in space ${leavingSlotIndex + 1} left`);
   }
 
   runRandomEvent() {
@@ -78,25 +80,18 @@ export class ParkingModule extends SimulatedModule {
   }
 
   // ---------------------------------------------------------------------------
-  // Gate
+  // Barrier
   // ---------------------------------------------------------------------------
 
-  openGate(nowMillis) {
-    if (!this.gateIsOpen) {
-      this.log('gate OPEN');
+  setBarrier(shouldBeOpen) {
+    if (this.gateIsOpen !== shouldBeOpen) {
+      this.log(`barrier ${shouldBeOpen ? 'OPEN' : 'CLOSED'}`);
     }
-    this.gateIsOpen = true;
-    // In auto mode the gate closes by itself; in manual mode it waits for a CLOSED command.
-    this.gateClosesAt = this.autoMode ? nowMillis + this.settings.gateOpenTime * 1000 : null;
-  }
-
-  closeGate() {
-    if (this.gateIsOpen) {
-      this.log('gate CLOSED');
+    this.gateIsOpen = shouldBeOpen;
+    if (!shouldBeOpen) {
+      // Like the board: once closed, put an app OPEN command back to CLOSED.
+      this.resetCommand('gate', 'CLOSED');
     }
-    this.gateIsOpen = false;
-    this.gateClosesAt = null;
-    this.resetCommand('gate', 'CLOSED');
   }
 
   handleCommand(commandName, commandValue) {
@@ -105,9 +100,11 @@ export class ParkingModule extends SimulatedModule {
       return;
     }
     if (commandValue === 'OPEN') {
-      this.openGate(Date.now());
+      // Closes by the normal rule, gateCloseDelay after the gate is clear.
+      this.lastCarAtGateAt = Date.now();
+      this.setBarrier(true);
     } else if (commandValue === 'CLOSED') {
-      this.closeGate();
+      this.setBarrier(false);
     }
   }
 
@@ -135,22 +132,25 @@ export class ParkingModule extends SimulatedModule {
         freeSlots++;
       }
     }
-    const gateDistance = this.carWaitingAtGate ? CAR_DISTANCE_CM : EMPTY_DISTANCE_CM;
-    const carAtGate = gateDistance < occupiedDistance;
-
-    // 2. Automation: open the gate for a waiting car only if a slot is free.
-    if (this.autoMode && carAtGate && freeSlots > 0 && !this.gateIsOpen) {
-      this.openGate(nowMillis);
-    }
-    if (this.gateIsOpen && this.gateClosesAt !== null && nowMillis >= this.gateClosesAt) {
-      this.closeGate();
+    const carAtGate = this.carWaitingAtGate;
+    if (carAtGate) {
+      this.lastCarAtGateAt = nowMillis;
     }
 
-    // 3. The world reacts: the car drives in through the open gate, or gives up.
+    // 2. Automation: open for a car when a space is free, close after the gate is clear.
+    if (carAtGate && freeSlots > 0) {
+      this.setBarrier(true);
+    }
+    const gateClearForMillis = nowMillis - this.lastCarAtGateAt;
+    if (this.gateIsOpen && !carAtGate && gateClearForMillis > this.settings.gateCloseDelay * 1000) {
+      this.setBarrier(false);
+    }
+
+    // 3. The world reacts: the car drives in through the open barrier, or gives up.
     this.moveWaitingCar(nowMillis, freeSlots);
 
     // 4. Alerts (each sent once while its condition lasts).
-    this.updateAlertCondition('parkingFull', freeSlots === 0, 'info', 'All 3 parking slots are occupied');
+    this.updateAlertCondition('parkingFull', freeSlots === 0, 'info', 'All 3 parking spaces are occupied');
     this.updateAlertCondition(
       'gateBlocked',
       carAtGate && freeSlots === 0,
@@ -163,7 +163,6 @@ export class ParkingModule extends SimulatedModule {
       slot1Distance: slotDistances[0],
       slot2Distance: slotDistances[1],
       slot3Distance: slotDistances[2],
-      gateDistance,
       slot1Occupied: slotOccupied[0],
       slot2Occupied: slotOccupied[1],
       slot3Occupied: slotOccupied[2],
@@ -171,9 +170,9 @@ export class ParkingModule extends SimulatedModule {
       freeSlots,
     });
     this.writeActuators({
-      slot1Led: slotOccupied[0] ? 'ON' : 'OFF',
-      slot2Led: slotOccupied[1] ? 'ON' : 'OFF',
-      slot3Led: slotOccupied[2] ? 'ON' : 'OFF',
+      slot1Led: slotOccupied[0] ? 'RED' : 'GREEN',
+      slot2Led: slotOccupied[1] ? 'RED' : 'GREEN',
+      slot3Led: slotOccupied[2] ? 'RED' : 'GREEN',
       gate: this.gateIsOpen ? 'OPEN' : 'CLOSED',
       lcdText: lcdTextFor(freeSlots),
     });
@@ -193,7 +192,7 @@ export class ParkingModule extends SimulatedModule {
       const freeSlotIndex = this.carParkedInSlot.indexOf(false);
       if (freeSlotIndex >= 0) {
         this.carParkedInSlot[freeSlotIndex] = true;
-        this.log(`the car parked in slot ${freeSlotIndex + 1}`);
+        this.log(`the car parked in space ${freeSlotIndex + 1}`);
       }
       this.carWaitingAtGate = false;
       this.carDrivesInAt = null;
@@ -209,13 +208,10 @@ export class ParkingModule extends SimulatedModule {
   }
 }
 
-/** LCD text for a number of free slots (contract section 6.3). */
+/** LCD first line for a number of free spaces (contract section 6.3). */
 function lcdTextFor(freeSlots) {
   if (freeSlots <= 0) {
-    return 'FULL';
+    return 'PARKING FULL';
   }
-  if (freeSlots === 1) {
-    return '1 slot available';
-  }
-  return `${freeSlots} slots available`;
+  return `Free spaces: ${freeSlots}/${SLOT_COUNT}`;
 }

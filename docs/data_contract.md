@@ -44,22 +44,25 @@ This is the single agreement between every ESP32 module and the Flutter app.
 ## 2. Naming rules
 
 - `moduleId`: lowercase `snake_case`, ending in `_module`, e.g. `parking_module`.
-- Every key below a module uses **camelCase**, e.g. `slot1Distance`, `nearThreshold`.
+- Every key below a module uses **camelCase**, e.g. `slot1Distance`, `nightThreshold`.
 - Units are **fixed**, and the key never includes the unit:
 
   | Quantity | Unit | Example key |
   |---|---|---|
-  | Distance | cm (number) | `vehicleDistance`, `slot1Distance` |
-  | Time settings | seconds (number) | `crossingTime`, `gateOpenTime` |
+  | Distance | cm (number, `-1` = no echo) | `slot1Distance` |
+  | Time settings | seconds (number) | `crossingTime`, `gateCloseDelay` |
+  | Brightness | % (number, 0–100) | `light1Level` |
+  | Raw light sensor | ADC value (number, 0–4095) | `ldrRaw`, `nightThreshold` |
   | Detected-type values | `true` / `false` | `crossRequest`, `slot1Occupied` |
 
 - Command and actuator values are UPPERCASE strings from a fixed list:
 
   | Actuator kind | Allowed values |
   |---|---|
-  | On/off devices (LEDs, street light) | `"ON"` / `"OFF"` |
-  | Pedestrian signal | `"WALK"` / `"STOP"` |
-  | Car traffic light | `"RED"` / `"YELLOW"` / `"GREEN"` |
+  | Manual street lights | `"ON"` / `"OFF"` |
+  | Parking space LED pair | `"GREEN"` (free) / `"RED"` (taken) |
+  | Car traffic light | `"GREEN"` / `"BLINKING"` / `"RED"` |
+  | Pedestrian signal | `"STOP"` / `"WALK"` / `"BLINKING"` |
   | Gate (servo) | `"OPEN"` / `"CLOSED"` |
 
 ---
@@ -127,7 +130,7 @@ Don't flood this node: send **one** alert when a condition starts, not one per l
 
 | Recorded sensor | Path | Interval | Shown in the app as |
 |---|---|---|---|
-| Parking free slots | `history/parking_module/freeSlots` | every **60 s** | step chart of the last 50 readings |
+| Parking free slots | `history/parking_module/freeSlots` | every **30 s** | step chart of the last 10 minutes |
 
 - After each push, the ESP32 deletes the oldest readings so that at most **200** remain.
 - To chart another sensor, add a row here first, then push it the same way.
@@ -138,17 +141,17 @@ Don't flood this node: send **one** alert when a condition starts, not one per l
 
 > **There is one ESP32, and it runs all 3 modules.** It still writes each module under its own `devices/{moduleId}/`, and its heartbeat updates `status/lastSeen` of **all three** modules. One multi-path `update()` at the root does this.
 >
-> [`tools/simulator`](../tools/simulator) is a working reference: it behaves exactly the way the ESP32 should.
+> The real board runs [`hardware/smart_road_firebase`](../hardware/smart_road_firebase). [`tools/simulator`](../tools/simulator) behaves the same way, for testing without hardware. **Never run both at once.**
 
+How the board talks to Firebase (Realtime Database REST API, in its own task on core 0 so `loop()` is never paused):
 1. **Sign in** with the shared device account `devices@iosphere.app`.
-   - Get the password from the backend team.
-   - Keep it in `secrets.h` and **never commit that file**.
+   - The password lives in `secrets.h`, which is **git-ignored**.
    - The database rejects any write from a different account.
-2. **Server timestamp:** with the *Firebase ESP Client* library use `Firebase.RTDB.setTimestamp(&fbdo, path)`, or with *FirebaseClient* write `{".sv": "timestamp"}`.
-3. **Heartbeat:** every 10 s, using `millis()` instead of `delay()`, write `status/lastSeen`.
-4. **Listen** to `commands` and `settings` with a stream, instead of polling every loop.
-5. **On boot:** write `info`, read `settings`, then start streaming.
-6. Any write that doesn't match this contract is **rejected** by the security rules. If a write fails, check the key names and types first.
+2. **On login:** writes `info` for all 3 modules.
+3. **Every 2 s:** one multi-path `PATCH` with all sensors and actuators. **Every 10 s** it adds the heartbeat (`status/lastSeen` = `{".sv": "timestamp"}`, `rssi`, `ip`).
+4. **Every cycle (about 1 s):** reads `devices/` to pick up `settings` and `commands`.
+5. **Every 30 s:** pushes `freeSlots` to `history/`, deleting the oldest readings above 200.
+6. Any write that doesn't match this contract is **rejected** by the security rules. If a write fails, the Serial Monitor shows the HTTP code. Check the key names and types first.
 
 ---
 
@@ -157,11 +160,11 @@ Don't flood this node: send **one** alert when a condition starts, not one per l
 ```json
 "devices": {
   "lighting_module": {
-    "info":      { "name": "Smart Street Lighting", "owner": "Student name", "type": "lighting", "firmware": "1.0.0" },
-    "sensors":   { "vehicleDistance": 12.5 },
-    "actuators": { "streetLight": "ON" },
-    "commands":  { "streetLight": "ON" },
-    "settings":  { "autoMode": true, "nearThreshold": 20, "lightOffDelay": 5 },
+    "info":      { "name": "Smart Street Lighting", "owner": "Hardware team", "type": "lighting", "firmware": "esp32-1.0" },
+    "sensors":   { "ldrRaw": 820, "isNight": true, "light1Detected": true, "light2Detected": false, "light3Detected": false, "light4Detected": false },
+    "actuators": { "light1Level": 100, "light2Level": 20, "light3Level": 20, "light4Level": 20 },
+    "commands":  { "streetLight": "OFF" },
+    "settings":  { "autoMode": true, "nightThreshold": 1500, "lightOffDelay": 2 },
     "status":    { "lastSeen": 1795000000000, "rssi": -61, "ip": "192.168.1.23" }
   }
 }
@@ -171,80 +174,70 @@ Don't flood this node: send **one** alert when a condition starts, not one per l
 
 ## 6. The modules
 
-There are three modules. Each owner checks that their table matches their hardware.
-To change a key, tell the backend team; don't just change it in your ESP32 code.
+These tables match the real hardware (`hardware/smart_road_firebase`). The ESP32 always reports the real output state in `actuators`.
 
-In every module:
-- `autoMode = true` means the ESP32 runs the automation below.
-- `autoMode = false` means it only follows `commands` sent from the app.
-- The ESP32 always reports the real output state in `actuators`.
+Parking and the crossing are **always automatic**. Only the street lights have a manual mode (`autoMode = false`).
 
 ### 6.1 Pedestrian Crossing: `pedestrian_module`
 `info.type = "pedestrian"`
 
 | Node | Key | Type / values | Hardware |
 |---|---|---|---|
-| sensors | `crossRequest` | bool | push button: a pedestrian asks to cross |
-| sensors | `pedestrianDetected` | bool | PIR / IR sensor: a person is waiting at the crossing |
-| actuators, commands | `walkSignal` | `"WALK"` / `"STOP"` | pedestrian LEDs: green = WALK, red = STOP |
-| actuators | `carLight` | `"RED"` / `"YELLOW"` / `"GREEN"` | car traffic light LEDs |
-| settings | `autoMode` | bool | |
-| settings | `crossingTime` | number, s | how long WALK stays on |
+| sensors | `crossRequest` | bool | a crossing is requested and waiting (button, IR or app) |
+| sensors | `pedestrianDetected` | bool | crossing IR sensor (GPIO26) sees someone |
+| actuators | `carLight` | `"GREEN"` / `"BLINKING"` / `"RED"` | vehicle LED pair (GPIO12) |
+| actuators | `walkSignal` | `"STOP"` / `"WALK"` / `"BLINKING"` | pedestrian LED pair (GPIO14) |
+| commands | `walkSignal` | `"WALK"` | the app asks to cross, like pressing the button. The ESP32 sets it back to `"STOP"` once it has taken the request. |
+| settings | `crossingTime` | number, s (default 7, app slider 3–15) | how long WALK lasts |
 
-`carLight` is **reported only**: the app never commands it. The ESP32 always sets it to match `walkSignal`, so the app can't create an unsafe state like cars GREEN while pedestrians WALK. The yellow phase has a fixed length, set in the ESP32 code.
+**Automation (the board's own logic):**
+1. Cars are GREEN until someone asks: the button, the IR seeing someone for 0.5 s, or the app.
+2. Cars keep green for at least 10 s.
+3. Then car green blinks for 3 s (`BLINKING`), then all red for 1 s.
+4. WALK for `crossingTime`. It lasts longer while the IR still sees someone, up to 15 s.
+5. Then walk blinks for 3 s (`BLINKING`), all red for 1.5 s, and cars go GREEN.
 
-**Automation (crossing sequence):**
-1. Normal state: `carLight = "GREEN"`, `walkSignal = "STOP"`.
-2. `crossRequest` **or** `pedestrianDetected` → `carLight = "YELLOW"` for the fixed yellow time → `carLight = "RED"`.
-3. Once cars are RED → `walkSignal = "WALK"` for `crossingTime` seconds.
-4. Then → `walkSignal = "STOP"`, then `carLight = "GREEN"`.
-
-**Manual mode** (`autoMode = false`): when the app sends `walkSignal = "WALK"`, the ESP32 runs steps 2–3 (cars YELLOW → RED, then WALK). When the app sends `"STOP"`, it runs step 4.
+Car green and walk green are never on together.
 
 ### 6.2 Smart Street Lighting: `lighting_module`
 `info.type = "lighting"`
 
 | Node | Key | Type / values | Hardware |
 |---|---|---|---|
-| sensors | `vehicleDistance` | number, cm | analog IR distance sensor; the ESP32 converts the reading to cm |
-| actuators, commands | `streetLight` | `"ON"` / `"OFF"` | street light LEDs |
-| settings | `autoMode` | bool | |
-| settings | `nearThreshold` | number, cm | a vehicle closer than this counts as "near" |
-| settings | `lightOffDelay` | number, s | how long the lights stay on after the vehicle leaves |
+| sensors | `ldrRaw` | number, 0–4095 | LDR on GPIO36; bright = high |
+| sensors | `isNight` | bool | `ldrRaw` below `nightThreshold` |
+| sensors | `light1Detected` … `light4Detected` | bool | each light's IR sees a car (held for `lightOffDelay`) |
+| actuators | `light1Level` … `light4Level` | number, 0 / 20 / 100 (%) | 4 streetlight LEDs (PWM) |
+| commands | `streetLight` | `"ON"` / `"OFF"` | only used when `autoMode` is false: all 4 lights at 100% or off |
+| settings | `autoMode` | bool (default true) | |
+| settings | `nightThreshold` | number (default 1500) | LDR value below which it counts as night |
+| settings | `lightOffDelay` | number, s (default 2) | how long a light stays at 100% after its IR clears |
 
 **Automation:**
-1. `vehicleDistance < nearThreshold` → `streetLight = "ON"`.
-2. Once no vehicle is near for `lightOffDelay` seconds → `streetLight = "OFF"`.
+- **Day:** all lights off.
+- **Night:** each light is dim (20%), and goes to 100% while its IR sees a car, staying there `lightOffDelay` seconds after the car leaves.
 
 ### 6.3 Smart Parking: `parking_module`
 `info.type = "parking"`
 
 | Node | Key | Type / values | Hardware |
 |---|---|---|---|
-| sensors | `slot1Distance`, `slot2Distance`, `slot3Distance` | number, cm | one ultrasonic sensor per slot |
-| sensors | `gateDistance` | number, cm | ultrasonic sensor at the entrance |
-| sensors | `slot1Occupied`, `slot2Occupied`, `slot3Occupied` | bool | worked out by the ESP32: distance < `occupiedDistance` |
-| sensors | `carAtGate` | bool | worked out by the ESP32: `gateDistance` < `occupiedDistance` |
-| sensors | `freeSlots` | number, 0–3 | worked out by the ESP32 |
-| actuators | `slot1Led`, `slot2Led`, `slot3Led` | `"ON"` / `"OFF"` | one LED per slot, ON while a car is parked there |
-| actuators | `lcdText` | string, exactly one of the 4 texts below | LCD at the entrance |
-| actuators, commands | `gate` | `"OPEN"` / `"CLOSED"` | servo barrier |
-| settings | `autoMode` | bool | |
-| settings | `occupiedDistance` | number, cm | a slot (or the gate) is occupied when the distance is below this |
-| settings | `gateOpenTime` | number, s | how long the gate stays open |
+| sensors | `slot1Distance`, `slot2Distance`, `slot3Distance` | number, cm (`-1` = no echo) | ultrasonic sensors (shared trig GPIO25) |
+| sensors | `slot1Occupied`, `slot2Occupied`, `slot3Occupied` | bool | distance below `occupiedDistance`, confirmed 3 readings in a row |
+| sensors | `freeSlots` | number, 0–3 | |
+| sensors | `carAtGate` | bool | gate IR (GPIO33) sees a car |
+| actuators | `slot1Led`, `slot2Led`, `slot3Led` | `"GREEN"` (free) / `"RED"` (taken) | LED pairs |
+| actuators | `gate` | `"OPEN"` / `"CLOSED"` | servo barrier (GPIO13) |
+| actuators | `lcdText` | `"PARKING FULL"` or `"Free spaces: N/3"` | first line of the I2C LCD |
+| commands | `gate` | `"OPEN"` / `"CLOSED"` | manual barrier control from the app. After an app OPEN it closes by itself `gateCloseDelay` s later, and the ESP32 sets the command back to `"CLOSED"`. |
+| settings | `occupiedDistance` | number, cm (default 8) | |
+| settings | `gateCloseDelay` | number, s (default 3) | barrier closes this long after the gate is clear |
 
 **Automation:**
-1. Each slot LED follows its slot: `slotNOccupied` → `slotNLed = "ON"`, otherwise `"OFF"`. The slot LEDs always follow the sensors; the app can't control them.
-2. `carAtGate` **and** `freeSlots > 0` → `gate = "OPEN"` for `gateOpenTime`, then `"CLOSED"`.
-3. `freeSlots == 0` → the gate stays `"CLOSED"`.
-4. The LCD always shows the text for the current `freeSlots`, and the ESP32 reports the same text in `actuators/lcdText`. The app shows it but can't change it.
-
-   | `freeSlots` | LCD text / `lcdText` |
-   |---|---|
-   | 0 | `"FULL"` |
-   | 1 | `"1 slot available"` |
-   | 2 | `"2 slots available"` |
-   | 3 | `"3 slots available"` |
+1. Each space's LED pair is red while taken, green while free.
+2. A car at the gate **and** a free space → the barrier opens. It closes `gateCloseDelay` seconds after the gate is clear.
+3. When the parking is full, the barrier stays closed.
+4. The LCD shows `"PARKING FULL"` or `"Free spaces: N/3"`, plus `"P1:X P2:- P3:X"` on line 2.
 
 ### 6.4 Alerts
 
@@ -252,6 +245,6 @@ In every module:
 |---|---|---|---|
 | `parkingFull` | info | parking_module | `freeSlots` becomes 0 |
 | `gateBlocked` | warning | parking_module | `carAtGate` while `freeSlots == 0` |
-| `sensorFailure` | warning | any module | a sensor gives no valid reading, e.g. ultrasonic timeout or a 0 cm reading |
+| `sensorFailure` | warning | parking_module | an ultrasonic sensor gives no echo for 10 s |
 
 Send each alert **once**, when its condition starts, and not again until the condition has cleared.

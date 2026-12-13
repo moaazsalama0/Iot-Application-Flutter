@@ -24,11 +24,11 @@ const HEARTBEAT_INTERVAL_MILLIS = 10000;
 
 const useEmulator = process.argv.includes('--emulator');
 
-/** Seconds between history readings: 60 by default, or "--history-seconds 10" for demos. */
+/** Seconds between history readings: 30 by default, or "--history-seconds 10" for demos. */
 function readHistoryIntervalSeconds() {
   const flagIndex = process.argv.indexOf('--history-seconds');
   if (flagIndex === -1) {
-    return 60;
+    return 30;
   }
   const requestedSeconds = Number(process.argv[flagIndex + 1]);
   if (!Number.isFinite(requestedSeconds) || requestedSeconds < 5) {
@@ -80,7 +80,7 @@ function sendHeartbeat(database, allModules) {
 function printKeyboardHelp() {
   console.log('');
   console.log('Keys:  b = press cross button     p = pedestrian arrives');
-  console.log('       l = car passes street light');
+  console.log('       l = car drives past the streetlights   n = switch day / night');
   console.log('       c = car arrives at parking gate   x = a parked car leaves');
   console.log('       f = send a sensorFailure alert    q = quit (modules go offline after 30 s)');
   console.log('');
@@ -105,12 +105,14 @@ function listenToKeyboard(parking, lighting, pedestrian) {
       pedestrian.pedestrianArrives();
     } else if (key === 'l') {
       lighting.startCarPass();
+    } else if (key === 'n') {
+      lighting.toggleDayNight();
     } else if (key === 'c') {
       parking.carArrivesAtGate();
     } else if (key === 'x') {
       parking.randomCarLeaves();
     } else if (key === 'f') {
-      lighting.sendAlert('sensorFailure', 'warning', 'IR sensor gave no valid reading (simulated)');
+      parking.sendAlert('sensorFailure', 'warning', 'Ultrasonic sensor P1 gives no echo (simulated)');
     }
   });
 }

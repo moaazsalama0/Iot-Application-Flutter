@@ -59,7 +59,7 @@ class DeviceService {
   }
 
   /// Changes one automation setting, e.g.
-  /// updateSetting(ModuleIds.lighting, LightingKeys.nearThreshold, 25).
+  /// updateSetting(ModuleIds.lighting, LightingKeys.lightOffDelay, 5).
   Future<void> updateSetting(String moduleId, String settingName, Object value) {
     final settingRef = _devicesRef.child(moduleId).child('settings').child(settingName);
     return runFirebaseWrite(settingRef.set(value));

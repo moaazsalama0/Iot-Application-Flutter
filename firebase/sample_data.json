@@ -1,31 +1,34 @@
 {
   "devices": {
     "pedestrian_module": {
-      "info": { "name": "Pedestrian Crossing", "owner": "Example", "type": "pedestrian", "firmware": "1.0.0" },
+      "info": { "name": "Pedestrian Crossing", "owner": "Example", "type": "pedestrian", "firmware": "esp32-1.0" },
       "sensors": { "crossRequest": false, "pedestrianDetected": true },
-      "actuators": { "walkSignal": "WALK", "carLight": "RED" },
+      "actuators": { "carLight": "RED", "walkSignal": "WALK" },
       "commands": { "walkSignal": "STOP" },
-      "settings": { "autoMode": true, "crossingTime": 10 },
+      "settings": { "crossingTime": 7 },
       "status": { "lastSeen": 1795000000000, "rssi": -58 }
     },
     "lighting_module": {
-      "info": { "name": "Smart Street Lighting", "owner": "Example", "type": "lighting", "firmware": "1.0.0" },
-      "sensors": { "vehicleDistance": 12.5 },
-      "actuators": { "streetLight": "ON" },
+      "info": { "name": "Smart Street Lighting", "owner": "Example", "type": "lighting", "firmware": "esp32-1.0" },
+      "sensors": {
+        "ldrRaw": 820, "isNight": true,
+        "light1Detected": true, "light2Detected": false, "light3Detected": false, "light4Detected": false
+      },
+      "actuators": { "light1Level": 100, "light2Level": 20, "light3Level": 20, "light4Level": 20 },
       "commands": { "streetLight": "OFF" },
-      "settings": { "autoMode": true, "nearThreshold": 20, "lightOffDelay": 5 },
+      "settings": { "autoMode": true, "nightThreshold": 1500, "lightOffDelay": 2 },
       "status": { "lastSeen": 1795000000000, "rssi": -61, "ip": "192.168.1.23" }
     },
     "parking_module": {
-      "info": { "name": "Smart Parking", "owner": "Example", "type": "parking", "firmware": "1.0.0" },
+      "info": { "name": "Smart Parking", "owner": "Example", "type": "parking", "firmware": "esp32-1.0" },
       "sensors": {
-        "slot1Distance": 4.2, "slot2Distance": 5.1, "slot3Distance": 3.8, "gateDistance": 6.0,
+        "slot1Distance": 4.2, "slot2Distance": 5.1, "slot3Distance": 3.8,
         "slot1Occupied": true, "slot2Occupied": true, "slot3Occupied": true,
         "carAtGate": true, "freeSlots": 0
       },
-      "actuators": { "slot1Led": "ON", "slot2Led": "ON", "slot3Led": "ON", "gate": "CLOSED", "lcdText": "FULL" },
+      "actuators": { "slot1Led": "RED", "slot2Led": "RED", "slot3Led": "RED", "gate": "CLOSED", "lcdText": "PARKING FULL" },
       "commands": { "gate": "CLOSED" },
-      "settings": { "autoMode": true, "occupiedDistance": 8, "gateOpenTime": 5 },
+      "settings": { "occupiedDistance": 8, "gateCloseDelay": 3 },
       "status": { "lastSeen": 1795000000000, "rssi": -70 }
     }
   },
@@ -34,7 +37,7 @@
       "moduleId": "parking_module",
       "type": "parkingFull",
       "severity": "info",
-      "message": "All 3 parking slots are occupied",
+      "message": "All 3 parking spaces are occupied",
       "timestamp": 1795000000000,
       "acknowledged": false
     },
