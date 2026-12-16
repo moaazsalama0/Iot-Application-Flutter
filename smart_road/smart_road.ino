@@ -67,31 +67,14 @@
     NIGHT -> each streetlight is DIM (20%), and goes FULL (100%) while its
              IR sees something, staying full STREETLIGHT_HOLD_MS after.
 
-  Libraries: ESP32Servo, LiquidCrystal I2C (Frank de Brabander),
-             ArduinoJson (Benoit Blanchon, version 7).
+  Libraries: ESP32Servo, LiquidCrystal I2C (Frank de Brabander).
   Board: Tools > Board > esp32 > ESP32 Dev Module.
   Use a phone charger / powered USB if the servo resets the board.
-
-  ------------------------- FIREBASE (IoSphere) -------------------------
-  Added by the backend team. The logic above is unchanged; the cloud code is
-  in the "FIREBASE CLOUD CONNECTION" section at the end and runs in its own
-  task on core 0, so slow internet requests never pause loop().
-  - Connects to WiFi (reconnects if it drops) and signs in as the device account.
-  - Every 2 s: sends sensors/actuators of all 3 modules. Every 10 s: heartbeat.
-  - Reads settings and commands from the app (docs/data_contract.md section 6).
-  - Sends alerts (parkingFull, gateBlocked, sensorFailure) and free-spaces history.
-  WiFi name/password and the device password go in secrets.h (copy
-  secrets.example.h). secrets.h is git-ignored: never commit it.
 */
 
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 #include <ESP32Servo.h>
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <HTTPClient.h>
-#include <ArduinoJson.h>
-#include "secrets.h"
 
 // Types used by functions below. They must stay here at the top, before any
 // function, because the Arduino IDE adds function prototypes above the code.
@@ -106,14 +89,12 @@ enum Phase { CARS_GO, CARS_WARN, ALL_RED_BEFORE, WALK, WALK_WARN, ALL_RED_AFTER 
 const unsigned long STATUS_EVERY_MS = 1000;
 
 // Parking
-// "volatile" (not const): the app can change these through Firebase.
-// The starting values are the same as before.
-volatile float OCCUPIED_CM = 8.0;          // car closer than this = taken (app: occupiedDistance)
+const float OCCUPIED_CM = 8.0;             // car closer than this = taken
 const int CONFIRM_READINGS = 3;            // same answer this many times before changing
 const unsigned long ECHO_TIMEOUT_US = 30000;
 const unsigned long PING_EVERY_MS = 70;    // one ping round of all 3 sensors
 const int CLOSED_ANGLE = 0, OPEN_ANGLE = 90;
-volatile unsigned long CLOSE_DELAY_MS = 3000; // close barrier after gate clear this long (app: gateCloseDelay)
+const unsigned long CLOSE_DELAY_MS = 3000; // close barrier after gate clear this long
 const unsigned long SERVO_STEP_MS = 15;    // 2 degrees every 15 ms
 const unsigned long GATE_CONFIRM_MS = 100; // car must be seen this long at the gate
 const unsigned long SERVO_SETTLE_MS = 600; // keep pulses on this long after arriving
@@ -122,7 +103,7 @@ const unsigned long SERVO_SETTLE_MS = 600; // keep pulses on this long after arr
 const unsigned long CAR_MIN_GREEN_MS = 10000;
 const unsigned long CAR_BLINK_MS     = 3000;
 const unsigned long ALL_RED_MS       = 1000;
-volatile unsigned long WALK_MS       = 7000;   // app: crossingTime
+const unsigned long WALK_MS          = 7000;
 const unsigned long WALK_MAX_MS      = 15000;
 const unsigned long PED_BLINK_MS     = 3000;
 const unsigned long CLEAR_RED_MS     = 1500;
@@ -131,14 +112,14 @@ const unsigned long IR_CONFIRM_MS    = 500;
 const unsigned long DEBOUNCE_MS      = 50;
 
 // Streetlights
-volatile unsigned long STREETLIGHT_HOLD_MS = 2000;  // stay on this long after the IR clears (app: lightOffDelay)
+const unsigned long STREETLIGHT_HOLD_MS = 2000;  // stay on this long after the IR clears
 const unsigned long IR_DEBOUNCE_MS      = 30;
 const int DIM_LEVEL  = 0;                 // night, nobody there: 20% (0..255)
 const int FULL_LEVEL = 255;                // night, IR sees something: 100%
 const unsigned long LIGHT_PWM_HZ = 5000;
 // LDR: bright light = high reading. Below LDR_NIGHT_BELOW = NIGHT.
 // Tune it with tests/test_ldr (raw value in daylight vs covered).
-volatile int LDR_NIGHT_BELOW = 500;      // app: nightThreshold
+const int LDR_NIGHT_BELOW = 500;
 const int LDR_HYSTERESIS  = 100;           // stops flicker near the limit
 const unsigned long LDR_READ_EVERY_MS = 500;
 
@@ -155,7 +136,7 @@ const int SDA_PIN = 21, SCL_PIN = 22;
 // Crossing
 const int CAR_PIN = 12;
 const int PED_PIN = 14;
-const int BUTTON_PIN = 15;                  
+const int BUTTON_PIN = 15;                  // BOOT pin (was GPIO15)
 const int CROSS_IR_PIN = 26;
 // Streetlights
 const int NUM_LIGHTS = 4;
@@ -523,10 +504,6 @@ bool carHeld[NUM_LIGHTS] = {false, false, false, false};
 
 bool isNight = false;
 int ldrRaw = -1;
-
-// Set by the cloud task from the app's settings/commands (lighting_module).
-volatile bool lightsAuto = true;
-volatile bool lightsManualOn = false;
 unsigned long lastLdrRead = 0;
 
 void setLightLevel(int i, int level) {
@@ -576,8 +553,6 @@ void streetlightsUpdate() {
     }
     // Day: off.  Night: dim, full brightness while the IR sees something.
     int level = !isNight ? 0 : (car ? FULL_LEVEL : DIM_LEVEL);
-    // Added: manual mode from the app (autoMode off) overrides the automation.
-    if (!lightsAuto) level = lightsManualOn ? FULL_LEVEL : 0;
     setLightLevel(i, level);
   }
 }
@@ -632,386 +607,11 @@ void setup() {
   delay(1000);            // short all-red pause at start (setup only)
   crossingStart();
   LOG("Setup done. Status every %lu ms.\n", STATUS_EVERY_MS);
-  startCloud();           // added: WiFi + Firebase in a separate task
 }
 
 void loop() {
-  applyAppCommands();     // added: gate / crossing commands from the app
   parkingUpdate();
   crossingUpdate();
   streetlightsUpdate();
   printStatus();
-}
-
-// =====================================================================
-//                     FIREBASE CLOUD CONNECTION
-//          (added by the backend team - see docs/data_contract.md)
-// =====================================================================
-// Everything here runs in its own FreeRTOS task on core 0. loop() runs on
-// core 1, so slow internet requests never pause the parking, crossing or
-// streetlight timing above. The task only READS the variables above, and
-// passes app commands to loop() through the app* flags.
-
-const char* FIREBASE_API_KEY = "AIzaSyCpDnmEmYxddFswXCiXDTeuLJTSom7yAT0";   // identifies the project, not a secret
-const char* DATABASE_URL     = "https://iosphere-643dc-default-rtdb.europe-west1.firebasedatabase.app";
-
-const unsigned long REPORT_EVERY_MS    = 2000;           // sensors + actuators
-const unsigned long HEARTBEAT_EVERY_MS = 10000;          // status/lastSeen
-const unsigned long HISTORY_EVERY_MS   = 60000;          // free spaces history
-const unsigned long TOKEN_REFRESH_MS   = 50UL * 60UL * 1000UL;   // login lasts 60 min
-const unsigned long NO_ECHO_ALERT_MS   = 10000;          // ultrasonic silent this long = sensorFailure
-const int MAX_HISTORY_READINGS         = 200;
-
-WiFiClientSecure secureClient;
-String idToken = "";
-bool signedIn = false;
-unsigned long tokenAt = 0;
-
-// Commands from the app, handed to loop() (core 1)
-volatile bool appOpenGate = false;
-volatile bool appCloseGate = false;
-volatile bool appCrossRequest = false;
-
-// Called from loop(): applies app commands using the existing functions
-void applyAppCommands() {
-  if (appOpenGate) {
-    appOpenGate = false;
-    LOG(">>> App: open the barrier\n");
-    lastGateCar = millis();              // closes CLOSE_DELAY_MS later by the normal rule
-    setBarrier(OPEN_ANGLE);
-  }
-  if (appCloseGate) {
-    appCloseGate = false;
-    LOG(">>> App: close the barrier\n");
-    setBarrier(CLOSED_ANGLE);
-  }
-  if (appCrossRequest) {
-    appCrossRequest = false;
-    if (phase == CARS_GO || phase == CARS_WARN) addRequest("app");
-  }
-}
-
-// ---------------------------------------------------------------------
-// WiFi and login
-// ---------------------------------------------------------------------
-void ensureWifi() {
-  if (WiFi.status() == WL_CONNECTED) return;
-  signedIn = false;
-  LOG("Cloud: connecting to WiFi \"%s\" ...\n", WIFI_SSID);
-  WiFi.disconnect();
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) vTaskDelay(pdMS_TO_TICKS(250));
-  if (WiFi.status() == WL_CONNECTED) LOG("Cloud: WiFi connected, IP %s\n", WiFi.localIP().toString().c_str());
-  else LOG("Cloud: WiFi not available, retrying...\n");
-}
-
-bool signIn() {
-  HTTPClient http;
-  String url = String("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=") + FIREBASE_API_KEY;
-  http.begin(secureClient, url);
-  http.setTimeout(8000);
-  http.addHeader("Content-Type", "application/json");
-
-  JsonDocument request;
-  request["email"] = DEVICE_EMAIL;
-  request["password"] = DEVICE_PASSWORD;
-  request["returnSecureToken"] = true;
-  String body;
-  serializeJson(request, body);
-
-  int code = http.POST(body);
-  String response = http.getString();
-  http.end();
-  if (code != 200) {
-    LOG("Cloud: sign-in FAILED (%d) - check DEVICE_EMAIL / DEVICE_PASSWORD in secrets.h\n", code);
-    signedIn = false;
-    return false;
-  }
-
-  JsonDocument result;
-  deserializeJson(result, response);
-  idToken = result["idToken"].as<String>();
-  tokenAt = millis();
-  signedIn = true;
-  LOG("Cloud: signed in as %s\n", DEVICE_EMAIL);
-  return true;
-}
-
-// One request to the Realtime Database REST API. Returns the HTTP code.
-int firebaseRequest(const char* method, const String& path, const String& body, String* response, const String& extraQuery) {
-  if (WiFi.status() != WL_CONNECTED || !signedIn) return -1;
-  HTTPClient http;
-  String url = String(DATABASE_URL) + path + ".json?auth=" + idToken + extraQuery;
-  http.begin(secureClient, url);
-  http.setTimeout(8000);
-  http.addHeader("Content-Type", "application/json");
-  int code = http.sendRequest(method, body);
-  String text = http.getString();
-  http.end();
-  if (response != nullptr) *response = text;
-  if (code == 401) signedIn = false;     // login expired: sign in again
-  if (code != 200) LOG("Cloud: %s %s failed (%d) %s\n", method, path.c_str(), code, text.c_str());
-  return code;
-}
-
-int patchRoot(JsonDocument& doc) {
-  String body;
-  serializeJson(doc, body);
-  return firebaseRequest("PATCH", "/", body, nullptr, "");
-}
-
-// ---------------------------------------------------------------------
-// What the app sees (keys from docs/data_contract.md section 6)
-// ---------------------------------------------------------------------
-const char* carLightText() {
-  if (phase == CARS_GO) return "GREEN";
-  if (phase == CARS_WARN) return "BLINKING";
-  return "RED";
-}
-
-const char* walkSignalText() {
-  if (phase == WALK) return "WALK";
-  if (phase == WALK_WARN) return "BLINKING";
-  return "STOP";
-}
-
-String lcdText() {
-  int f = freeSpaces();
-  if (f == 0) return "PARKING FULL";
-  return String("Free spaces: ") + f + "/3";
-}
-
-void writeInfo() {
-  JsonDocument doc;
-  JsonObject parking = doc["devices/parking_module/info"].to<JsonObject>();
-  parking["name"] = "Smart Parking";      parking["owner"] = "Hardware team"; parking["type"] = "parking";    parking["firmware"] = "esp32-1.0";
-  JsonObject crossing = doc["devices/pedestrian_module/info"].to<JsonObject>();
-  crossing["name"] = "Pedestrian Crossing"; crossing["owner"] = "Hardware team"; crossing["type"] = "pedestrian"; crossing["firmware"] = "esp32-1.0";
-  JsonObject lights = doc["devices/lighting_module/info"].to<JsonObject>();
-  lights["name"] = "Smart Street Lighting"; lights["owner"] = "Hardware team"; lights["type"] = "lighting";   lights["firmware"] = "esp32-1.0";
-  if (patchRoot(doc) == 200) LOG("Cloud: module info written\n");
-}
-
-void reportState(bool withHeartbeat) {
-  JsonDocument doc;
-  String p = "devices/parking_module/";
-  for (int i = 0; i < 3; i++) {
-    String slot = String("slot") + (i + 1);
-    doc[p + "sensors/" + slot + "Distance"] = lastCm[i] > 0 ? round(lastCm[i] * 10) / 10.0 : -1;
-    doc[p + "sensors/" + slot + "Occupied"] = occupied[i];
-    doc[p + "actuators/" + slot + "Led"] = occupied[i] ? "RED" : "GREEN";
-  }
-  doc[p + "sensors/freeSlots"] = freeSpaces();
-  doc[p + "sensors/carAtGate"] = gateCar;
-  doc[p + "actuators/gate"] = barrierTarget == OPEN_ANGLE ? "OPEN" : "CLOSED";
-  doc[p + "actuators/lcdText"] = lcdText();
-
-  String c = "devices/pedestrian_module/";
-  doc[c + "sensors/crossRequest"] = requestPending;
-  doc[c + "sensors/pedestrianDetected"] = irSomeone;
-  doc[c + "actuators/carLight"] = carLightText();
-  doc[c + "actuators/walkSignal"] = walkSignalText();
-
-  String l = "devices/lighting_module/";
-  doc[l + "sensors/ldrRaw"] = ldrRaw;
-  doc[l + "sensors/isNight"] = isNight;
-  for (int i = 0; i < NUM_LIGHTS; i++) {
-    String light = String("light") + (i + 1);
-    doc[l + "sensors/" + light + "Detected"] = carHeld[i];
-    doc[l + "actuators/" + light + "Level"] = lightLevel[i] < 0 ? 0 : lightLevel[i] * 100 / 255;
-  }
-
-  if (withHeartbeat) {
-    const char* modules[3] = {"parking_module", "pedestrian_module", "lighting_module"};
-    for (int m = 0; m < 3; m++) {
-      String s = String("devices/") + modules[m] + "/status/";
-      doc[s + "lastSeen"][".sv"] = "timestamp";
-      doc[s + "rssi"] = WiFi.RSSI();
-      doc[s + "ip"] = WiFi.localIP().toString();
-    }
-  }
-  patchRoot(doc);
-}
-
-// ---------------------------------------------------------------------
-// Settings and commands from the app
-// ---------------------------------------------------------------------
-String lastGateCommand = "";
-String lastWalkCommand = "";
-bool firstPoll = true;
-
-void setCommand(const char* moduleId, const char* commandName, const char* value) {
-  String path = String("/devices/") + moduleId + "/commands/" + commandName;
-  firebaseRequest("PUT", path, String("\"") + value + "\"", nullptr, "");
-}
-
-void readSettings(JsonDocument& devices) {
-  JsonVariant parking = devices["parking_module"]["settings"];
-  if (!parking["occupiedDistance"].isNull() && parking["occupiedDistance"].as<float>() > 0)
-    OCCUPIED_CM = parking["occupiedDistance"].as<float>();
-  if (!parking["gateCloseDelay"].isNull() && parking["gateCloseDelay"].as<float>() > 0)
-    CLOSE_DELAY_MS = (unsigned long)(parking["gateCloseDelay"].as<float>() * 1000);
-
-  JsonVariant crossing = devices["pedestrian_module"]["settings"];
-  if (!crossing["crossingTime"].isNull() && crossing["crossingTime"].as<float>() > 0)
-    WALK_MS = (unsigned long)(crossing["crossingTime"].as<float>() * 1000);
-
-  JsonVariant lights = devices["lighting_module"]["settings"];
-  if (!lights["nightThreshold"].isNull() && lights["nightThreshold"].as<int>() > 0)
-    LDR_NIGHT_BELOW = lights["nightThreshold"].as<int>();
-  if (!lights["lightOffDelay"].isNull() && lights["lightOffDelay"].as<float>() >= 0)
-    STREETLIGHT_HOLD_MS = (unsigned long)(lights["lightOffDelay"].as<float>() * 1000);
-  if (!lights["autoMode"].isNull()) lightsAuto = lights["autoMode"].as<bool>();
-}
-
-void readCommands(JsonDocument& devices) {
-  String gate = devices["parking_module"]["commands"]["gate"] | "";
-  String walk = devices["pedestrian_module"]["commands"]["walkSignal"] | "";
-  String light = devices["lighting_module"]["commands"]["streetLight"] | "";
-
-  // On the first read only remember the values: old commands must not fire at boot.
-  if (!firstPoll && gate != lastGateCommand) {
-    if (gate == "OPEN") appOpenGate = true;
-    if (gate == "CLOSED") appCloseGate = true;
-  }
-  lastGateCommand = gate;
-
-  if (!firstPoll && walk != lastWalkCommand && walk == "WALK") {
-    appCrossRequest = true;
-    setCommand("pedestrian_module", "walkSignal", "STOP");   // request taken
-    walk = "STOP";
-  }
-  lastWalkCommand = walk;
-
-  lightsManualOn = (light == "ON");
-  firstPoll = false;
-
-  // The barrier closed by itself: put the command back so the next OPEN counts again.
-  if (lastGateCommand == "OPEN" && barrierTarget == CLOSED_ANGLE && !appOpenGate) {
-    setCommand("parking_module", "gate", "CLOSED");
-    lastGateCommand = "CLOSED";
-  }
-}
-
-void pollApp() {
-  String response;
-  if (firebaseRequest("GET", "/devices", "", &response, "") != 200) return;
-  JsonDocument devices;
-  if (deserializeJson(devices, response)) return;
-  readSettings(devices);
-  readCommands(devices);
-}
-
-// ---------------------------------------------------------------------
-// Alerts (sent once when a condition starts) and history
-// ---------------------------------------------------------------------
-bool alertActive[3] = {false, false, false};   // parkingFull, gateBlocked, sensorFailure
-unsigned long noEchoSince[3] = {0, 0, 0};
-
-bool sendAlert(const char* moduleId, const char* type, const char* severity, const String& message) {
-  JsonDocument alert;
-  alert["moduleId"] = moduleId;
-  alert["type"] = type;
-  alert["severity"] = severity;
-  alert["message"] = message;
-  alert["timestamp"][".sv"] = "timestamp";
-  alert["acknowledged"] = false;
-  String body;
-  serializeJson(alert, body);
-  bool ok = firebaseRequest("POST", "/alerts", body, nullptr, "") == 200;
-  if (ok) LOG("Cloud: ALERT %s - %s\n", type, message.c_str());
-  return ok;
-}
-
-void updateAlert(int index, bool condition, const char* moduleId, const char* type, const char* severity, const String& message) {
-  if (!condition) { alertActive[index] = false; return; }
-  if (alertActive[index]) return;
-  if (sendAlert(moduleId, type, severity, message)) alertActive[index] = true;
-}
-
-void checkAlerts() {
-  bool full = freeSpaces() == 0;
-  updateAlert(0, full, "parking_module", "parkingFull", "info", "All 3 parking spaces are occupied");
-  updateAlert(1, full && gateCar, "parking_module", "gateBlocked", "warning", "A car is waiting at the gate but the parking is full");
-
-  int silentSensor = 0;
-  for (int i = 0; i < 3; i++) {
-    if (lastCm[i] > 0) { noEchoSince[i] = 0; continue; }
-    if (noEchoSince[i] == 0) noEchoSince[i] = millis();
-    if (millis() - noEchoSince[i] > NO_ECHO_ALERT_MS) silentSensor = i + 1;
-  }
-  updateAlert(2, silentSensor > 0, "parking_module", "sensorFailure", "warning",
-              String("Ultrasonic sensor P") + silentSensor + " gives no echo");
-}
-
-int historyPushes = 0;
-
-void deleteOldHistory() {
-  const String path = "/history/parking_module/freeSlots";
-  String keys;
-  if (firebaseRequest("GET", path, "", &keys, "&shallow=true") != 200) return;
-  JsonDocument shallow;
-  if (deserializeJson(shallow, keys)) return;
-  int extra = shallow.as<JsonObject>().size() - MAX_HISTORY_READINGS;
-  if (extra <= 0) return;
-
-  String oldest;
-  String query = String("&orderBy=%22timestamp%22&limitToFirst=") + extra;
-  if (firebaseRequest("GET", path, "", &oldest, query) != 200) return;
-  JsonDocument oldReadings;
-  if (deserializeJson(oldReadings, oldest)) return;
-  JsonDocument deletions;
-  for (JsonPair reading : oldReadings.as<JsonObject>()) {
-    deletions[String("history/parking_module/freeSlots/") + reading.key().c_str()] = nullptr;
-  }
-  patchRoot(deletions);
-}
-
-void saveHistory() {
-  JsonDocument reading;
-  reading["value"] = freeSpaces();
-  reading["timestamp"][".sv"] = "timestamp";
-  String body;
-  serializeJson(reading, body);
-  firebaseRequest("POST", "/history/parking_module/freeSlots", body, nullptr, "");
-  if (++historyPushes % 10 == 0) deleteOldHistory();
-}
-
-// ---------------------------------------------------------------------
-// The cloud task
-// ---------------------------------------------------------------------
-void cloudTask(void* unused) {
-  WiFi.mode(WIFI_STA);
-  secureClient.setInsecure();            // HTTPS without certificate checking (simple for a student project)
-  unsigned long lastReport = 0, lastBeat = 0, lastHistory = 0;
-
-  for (;;) {
-    ensureWifi();
-    bool tokenOld = signedIn && millis() - tokenAt > TOKEN_REFRESH_MS;
-    if (WiFi.status() == WL_CONNECTED && (!signedIn || tokenOld)) {
-      if (signIn() && !tokenOld) writeInfo();
-    }
-
-    if (signedIn) {
-      bool beatDue = lastBeat == 0 || millis() - lastBeat >= HEARTBEAT_EVERY_MS;
-      if (beatDue || millis() - lastReport >= REPORT_EVERY_MS) {
-        reportState(beatDue);
-        lastReport = millis();
-        if (beatDue) lastBeat = millis();
-      }
-      pollApp();
-      checkAlerts();
-      if (lastHistory == 0 || millis() - lastHistory >= HISTORY_EVERY_MS) {
-        saveHistory();
-        lastHistory = millis();
-      }
-    }
-    vTaskDelay(pdMS_TO_TICKS(200));
-  }
-}
-
-void startCloud() {
-  xTaskCreatePinnedToCore(cloudTask, "cloud", 16384, nullptr, 1, nullptr, 0);
-  LOG("Cloud task started (WiFi + Firebase on core 0)\n");
 }
