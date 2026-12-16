@@ -9,6 +9,10 @@ Smart Road IoT is an integrated road-scale model that combines one ESP32 control
 - [Push-notification notifier](tools/notifier/README.md)
 - [Packet Tracer simulation](SmartRoad_Simulation.pkt)
 
+## Hardware model
+
+![Smart Road IoT physical model](docs/hardware_model.jpg)
+
 ## Project overview
 
 The ESP32 reads sensors and drives the three road subsystems:
