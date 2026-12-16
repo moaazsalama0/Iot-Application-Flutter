@@ -1,7 +1,7 @@
-// Real values for this board. Git-ignored: never commit this file.
+// This file is git-ignored. Copy secrets.h.example to secrets.h and fill in your values.
 #pragma once
 
-#define WIFI_SSID       "Mesk's A55"        // TODO: put the WiFi name here (2.4 GHz)
-#define WIFI_PASSWORD   "271005mesk"    // TODO: put the WiFi password here
-#define DEVICE_EMAIL    "devices@iosphere.app"
-#define DEVICE_PASSWORD "devices123"
+#define WIFI_SSID       "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD   "YOUR_WIFI_PASSWORD"
+#define DEVICE_EMAIL    "YOUR_FIREBASE_EMAIL"
+#define DEVICE_PASSWORD "YOUR_FIREBASE_PASSWORD"

@@ -50,3 +50,6 @@ app.*.map.json
 # Local assets not for version control
 components testing/
 *.mp4
+
+# Secrets
+secrets.h
